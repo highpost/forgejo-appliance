@@ -6,7 +6,8 @@ source "./config.env"
 source "./utils.sh"
 
 TARGET_IP=""  # global variable to hold the resolved IP for downstream tests
-TARGET_HOST="$TS_HOSTNAME.$TS_TAILNET"
+TS_NODE_NAME="${TS_MACHINE_NAME:-$TS_HOSTNAME}"
+TARGET_HOST="$TS_NODE_NAME.$TS_TAILNET"
 TOTAL_CYCLES=10
 
 # tear down and bootstrap a fresh VM
@@ -14,8 +15,8 @@ rebuild_appliance() {
     log_info "--> running teardown and extracting state..."
     ./teardown-appliance.sh || { log_err "teardown-appliance.sh failed"; exit 1; }
 
-    log_info "--> bootstrapping fresh appliance..."
-    ./bootstrap-appliance.sh || { log_err "bootstrap-appliance.sh failed"; exit 1; }
+    log_info "--> building fresh appliance..."
+    ./build-appliance.sh || { log_err "build-appliance.sh failed"; exit 1; }
 }
 
 # wait for Tailscale convergence (smart polling)
@@ -26,7 +27,7 @@ resolve_tailscale_ip() {
     local poll
     for poll in {1..10}; do
         # || true prevents grep from killing the script if it finds nothing
-        TARGET_IP=$(tailscale status | grep -w "$TS_HOSTNAME" | awk '{print $1}' || true)
+        TARGET_IP=$(tailscale status | grep -w "$TS_NODE_NAME" | awk '{print $1}' || true)
 
         if [ -n "$TARGET_IP" ]; then
             break
@@ -36,7 +37,7 @@ resolve_tailscale_ip() {
     done
 
     if [ -z "$TARGET_IP" ]; then
-        log_err "could not find Tailscale IP for $TS_HOSTNAME after 50 seconds."
+        log_err "could not find Tailscale IP for $TS_NODE_NAME after 50 seconds."
         exit 1
     fi
 
@@ -50,7 +51,7 @@ verify_tunnel() {
     
     local p
     for p in {1..10}; do
-        if tailscale ping -c 1 --timeout=2s "$TS_HOSTNAME" > /dev/null 2>&1; then
+        if tailscale ping -c 1 --timeout=2s "$TS_NODE_NAME" > /dev/null 2>&1; then
             ping_success=1
             break
         fi
@@ -95,12 +96,12 @@ verify_persistence() {
     log_info "--> testing data persistence..."
     
     # use the internal Forgejo CLI to check if the database survived
-    if orb exec -m "$FORGEJO_VM" sudo -u forgejo-admin /home/forgejo-admin/bin/forgejo admin user list -c /etc/forgejo/app.ini 2>/dev/null | grep -q "stresstest"; then
+    if orb exec -m "$FORGEJO_VM" sudo -u forgejo /home/forgejo/bin/forgejo admin user list -c /etc/forgejo/app.ini 2>/dev/null | grep -q "stresstest"; then
         log_info "✅ DATA: success ('stresstest' user survived the rebuild!)"
     else
         if [ "$cycle_num" -eq 1 ]; then
             log_info "ℹ️  DATA: cycle 1 - creating 'stresstest' user for subsequent cycles..."
-            orb exec -m "$FORGEJO_VM" sudo -u forgejo-admin /home/forgejo-admin/bin/forgejo admin user create \
+            orb exec -m "$FORGEJO_VM" sudo -u forgejo /home/forgejo/bin/forgejo admin user create \
               --username stresstest \
               --password 'PersistenceTest123!' \
               --email stress@example.com \
@@ -112,7 +113,19 @@ verify_persistence() {
     fi
 }
 
+# remove the synthetic stresstest user so it doesn't linger in production
+cleanup_test_user() {
+    if orb exec -m "$FORGEJO_VM" sudo -u forgejo /home/forgejo/bin/forgejo admin user list -c /etc/forgejo/app.ini 2>/dev/null | grep -q "stresstest"; then
+        log_info "--> cleaning up 'stresstest' user..."
+        orb exec -m "$FORGEJO_VM" sudo -u forgejo /home/forgejo/bin/forgejo admin user delete \
+            --config /etc/forgejo/app.ini \
+            --username stresstest > /dev/null 2>&1 || true
+    fi
+}
+
 main() {
+    trap cleanup_test_user EXIT
+
     echo "=========================================="
     log_info "=== starting lifecycle stress test ==="
     log_info "target: $TARGET_HOST"
