@@ -94,15 +94,15 @@ restore_appliance_data() {
     orb exec -m "$FORGEJO_VM" sudo systemctl stop forgejo
 
     # restore data (if a backup exists)
-    if [ -f "./forgejo-backup.tar.gz" ] && [ -f "./forgejo-db.sql" ]; then
+    if [ -f "./forgejo-backup.tar" ] && [ -f "./forgejo-db.sql" ]; then
         log_info "Restoring Forgejo data and database backup from host..."
         # push both assets into the VM
-        cat "./forgejo-backup.tar.gz" | orb exec -m "$FORGEJO_VM" sudo sh -c 'cat > /tmp/forgejo-backup.tar.gz'
-        cat "./forgejo-db.sql"        | orb exec -m "$FORGEJO_VM" sudo sh -c 'cat > /tmp/forgejo-db.sql'
+        cat "./forgejo-backup.tar" | orb exec -m "$FORGEJO_VM" sudo sh -c 'cat > /tmp/forgejo-backup.tar'
+        cat "./forgejo-db.sql"     | orb exec -m "$FORGEJO_VM" sudo sh -c 'cat > /tmp/forgejo-db.sql'
 
         # ensure a clean destination layout exists inside the fresh VM
         orb exec -m "$FORGEJO_VM" sudo mkdir -p /var/lib/forgejo
-        orb exec -m "$FORGEJO_VM" sudo tar -xzf /tmp/forgejo-backup.tar.gz -C /var/lib/forgejo/
+        orb exec -m "$FORGEJO_VM" sudo tar -xf /tmp/forgejo-backup.tar -C /var/lib/forgejo/
         orb exec -m "$FORGEJO_VM" sudo chown -R forgejo:forgejo /var/lib/forgejo
         orb exec -m "$FORGEJO_VM" sudo chmod 644 /tmp/forgejo-db.sql
 

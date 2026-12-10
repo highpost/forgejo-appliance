@@ -36,7 +36,7 @@
 * **Tailscale DNS leases:** Allow sufficient convergence time (~3 min on `--purge`) when deleting nodes via API to prevent MagicDNS hostname collision suffixes.
 * **persistent state across lifecycles:** The VM instance is immutable and disposable. Persistent state is saved and restored across rebuilds via local backups and Apple Keychain:
   * **Tailscale/TLS credentials & Forgejo `SECRET_KEY`:** Saved in Apple Keychain (`$TS_STATE_CACHE`, `$FORGEJO_SECRET_KEY`).
-  * **app data and repositories:** Archived in `forgejo-backup.tar.gz` (bare git repos, avatars, attachments, LFS objects from `/var/lib/forgejo`).
+  * **app data and repositories:** Archived in `forgejo-backup.tar` (uncompressed, sorted archive of bare git repos, avatars, attachments, LFS objects from `/var/lib/forgejo`).
   * **database:** Dumped in `forgejo-db.sql` (relational metadata: user accounts, auth sources, permissions, issues, PRs, comments).
 
 ## boundaries and security

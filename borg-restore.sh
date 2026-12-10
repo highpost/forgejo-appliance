@@ -47,11 +47,11 @@ main() {
     # locate extracted backup bundles
     local extracted_tar
     local extracted_sql
-    extracted_tar=$(find "$stage_dir" -type f -name "forgejo-backup.tar.gz" | head -n 1)
+    extracted_tar=$(find "$stage_dir" -type f -name "forgejo-backup.tar" | head -n 1)
     extracted_sql=$(find "$stage_dir" -type f -name "forgejo-db.sql" | head -n 1)
 
     if [ -z "$extracted_tar" ] || [ ! -s "$extracted_tar" ]; then
-        log_err "Archive '::$target_archive' does not contain a valid forgejo-backup.tar.gz."
+        log_err "Archive '::$target_archive' does not contain a valid forgejo-backup.tar."
         exit 1
     fi
 
@@ -62,14 +62,14 @@ main() {
 
     log_info "Step 2/2: Restoring backup files to host..."
     # back up existing bundles
-    if [ -f "./forgejo-backup.tar.gz" ]; then
-        cp "./forgejo-backup.tar.gz" "./forgejo-backup.tar.gz.bak"
+    if [ -f "./forgejo-backup.tar" ]; then
+        cp "./forgejo-backup.tar" "./forgejo-backup.tar.bak"
     fi
     if [ -f "./forgejo-db.sql" ]; then
         cp "./forgejo-db.sql" "./forgejo-db.sql.bak"
     fi
 
-    cp "$extracted_tar" "./forgejo-backup.tar.gz"
+    cp "$extracted_tar" "./forgejo-backup.tar"
     cp "$extracted_sql" "./forgejo-db.sql"
 
     log_info "Backup files restored from archive '::$target_archive'!"

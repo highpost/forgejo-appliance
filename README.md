@@ -287,8 +287,11 @@ Because the OrbStack VM is treated as immutable infrastructure, software updates
 2. **Sign into Forgejo with Google:**
    * Visit `https://YOUR_TAILSCALE_MACHINE_NAME.YOUR_TAILNET_DOMAIN/` and click **Sign in with Google** with your authorized Google account. On your first login, Forgejo prompts you once to choose your preferred Forgejo username and links it to your Google account.
 3. **Generate an Application Token for Git CLI (HTTPS):**
-   * Click your avatar (top-right) → **Settings → Applications**, enter a token name (e.g., `MacBook Pro`), select the required repository permissions, and click **Generate Token**.
-   * Copy the token and use it as the password when Git prompts for credentials on your first HTTPS `git clone` or `git push`.
+   * Click your avatar (top-right) → **Settings → Applications**.
+   * Under **Manage Access Tokens**, enter a descriptive **Token Name** (e.g., `MacBook Pro`).
+   * Under **Repository and organization access**, select **All (public, private and limited)** so private repositories are included *(required; left unselected by default)*.
+   * Expand **Select permissions**, set **repository** to **Read and write** (leave all other permissions at **No access**), and click **Generate Token**.
+   * Copy the generated token immediately *(Forgejo displays it only once)* and paste it as the password (with your Forgejo **username**) when Git prompts for credentials on your first HTTPS `git clone` or `git push`.
 
 ---
 
@@ -296,7 +299,7 @@ Because the OrbStack VM is treated as immutable infrastructure, software updates
 
 All git operations use HTTPS authentication. To push an existing local repository to your Forgejo appliance:
 
-1. **Create an application token:** Sign into your Forgejo account in a browser (`https://YOUR_TAILSCALE_MACHINE_NAME.YOUR_TAILNET_DOMAIN/`), click your avatar (top-right) → **Settings → Applications**, generate a token with repository write permissions, and copy it.
+1. **Create an application token:** Sign into your Forgejo account in a browser (`https://YOUR_TAILSCALE_MACHINE_NAME.YOUR_TAILNET_DOMAIN/`), click your avatar (top-right) → **Settings → Applications**, generate a token with repository read and write permissions, and copy it.
 2. **Add the Forgejo remote:**
    ```zsh
    git remote add origin https://YOUR_TAILSCALE_MACHINE_NAME.YOUR_TAILNET_DOMAIN/YOUR_FORGEJO_USERNAME/YOUR_REPO.git
@@ -386,11 +389,11 @@ When `BORG_RETENTION_POLICY` is set, it overrides the individual `BORG_KEEP_*` v
 
 ### Backup Workflow
 
-> **Note:** [`borg-backup.sh`](./borg-backup.sh) snapshots the host's `./forgejo-backup.tar.gz` and `./forgejo-db.sql` files, which are extracted during [`teardown-appliance.sh`](./teardown-appliance.sh). Run `./teardown-appliance.sh` before `./borg-backup.sh` (or refresh those host backup files ahead of the scheduled `launchd` job) so snapshots reflect the latest server state.
+> **Note:** When the OrbStack VM is running, [`borg-backup.sh`](./borg-backup.sh) automatically extracts a fresh, consistent `./forgejo-backup.tar` and `./forgejo-db.sql` from the appliance (briefly stopping and restarting `forgejo` while leaving `tsbridge` up) before uploading to Borg. If the VM is stopped—or if you pass `--skip-extract`—it uploads the existing host bundles instead.
 
 #### Manual Backups
 
-Upload the current local `forgejo-backup.tar.gz` and `forgejo-db.sql` snapshots and prune old archives:
+Extract a fresh snapshot from the running appliance (or use existing local bundles if stopped), upload to Borg, and prune old archives:
 
 ```zsh
 ./borg-backup.sh
@@ -409,7 +412,7 @@ To run [`borg-backup.sh`](./borg-backup.sh) automatically every night at 02:00:
    <dict>
        <key>Label</key>
        <string>com.forgejo-appliance.backup</string>
-       
+
        <key>ProgramArguments</key>
        <array>
            <!-- Replace with the absolute path on your macOS host: -->
@@ -422,7 +425,7 @@ To run [`borg-backup.sh`](./borg-backup.sh) automatically every night at 02:00:
            <key>PATH</key>
            <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
        </dict>
-       
+
        <key>StartCalendarInterval</key>
        <dict>
            <key>Hour</key>
@@ -430,7 +433,7 @@ To run [`borg-backup.sh`](./borg-backup.sh) automatically every night at 02:00:
            <key>Minute</key>
            <integer>0</integer>
        </dict>
-       
+
        <key>StandardOutPath</key>
        <string>/tmp/forgejo-backup.log</string>
        <key>StandardErrorPath</key>
@@ -448,21 +451,60 @@ To run [`borg-backup.sh`](./borg-backup.sh) automatically every night at 02:00:
 
 #### Listing
 
-List available remote snapshots:
+List available remote snapshots along with original, compressed and unique (deduplicated) sizes and the repository total on disk:
 
 ```zsh
 ./list-borg-backups.sh
 ```
 
-#### Restoring
-
-Restore a local backup from a remote Borg snapshot onto the macOS host (existing local backup files are preserved as `.bak`, ready for the next `./build-appliance.sh` run):
+Inspect a single snapshot's per-file sizes and chunk counts (or filter/format with Borg options such as `--last 5` or `--iec`):
 
 ```zsh
-./borg-restore.sh <archive_name>
-# example:
-./borg-restore.sh 2026-09-02
+./list-borg-backups.sh 2026-12-09
 ```
+
+#### Restoring
+
+##### Do You Need a Borg Restore, or Is Git Sufficient?
+
+Borg backs up the **Forgejo server's state** inside the VM (bare Git repositories and attachments in `forgejo-backup.tar`, plus PostgreSQL metadata in `forgejo-db.sql`)—not local working copies on your Mac.
+
+* **Use Git instead of Borg** if you accidentally modified, deleted, or committed unwanted changes in a local working directory (use `git restore <file>`, `git revert <commit>`, or `git reset --hard <commit>`). Even after an accidental push, Git history normally lets you recover cleanly without rolling back the entire server.
+* **Use a Borg restore** when you need to recover **server-side state** that Git alone cannot restore—such as a deleted Forgejo repository, lost database metadata (issues, pull requests, comments, accounts, webhooks), a destructive force-push, or disaster recovery onto a replacement Mac.
+
+##### What `borg-restore.sh` Actually Does
+
+Unlike [`borg-backup.sh`](./borg-backup.sh), [`borg-restore.sh`](./borg-restore.sh) is intentionally **host-side only** so running it cannot accidentally overwrite a live Forgejo server:
+
+* It extracts `forgejo-backup.tar` and `forgejo-db.sql` from the specified remote Borg archive into a staging directory, verifies both files, backs up any existing host bundles as `*.bak`, and copies the restored bundles into the repo directory on your macOS host.
+* It does **not** modify the running VM, and it does **not** touch tracked files in your local Git checkouts.
+
+##### Full Appliance Restore Procedure
+
+> **Important:** If the appliance VM is currently running, run `./teardown-appliance.sh` **before** `./borg-restore.sh`. Running `./teardown-appliance.sh` *after* `./borg-restore.sh` will overwrite your freshly restored host bundles with the current VM's state.
+
+1. **Tear down the running VM** *(skip this step if recovering on a fresh Mac with no VM)*:
+   ```zsh
+   ./teardown-appliance.sh
+   ```
+   *(Preserves your Tailscale identity and TLS certificates in Apple Keychain and removes the existing VM.)*
+
+2. **Restore the desired snapshot onto the macOS host:**
+   ```zsh
+   ./list-borg-backups.sh
+   ./borg-restore.sh <archive_name>
+   # example:
+   ./borg-restore.sh 2026-12-06
+   ```
+
+3. **Rebuild the appliance to load the restored data into a fresh VM:**
+   ```zsh
+   ./build-appliance.sh
+   ```
+   *(Loads `./forgejo-backup.tar` into `/var/lib/forgejo` and `./forgejo-db.sql` into PostgreSQL before starting Forgejo and `tsbridge`.)*
+
+4. **Sync local Git working copies *(if needed)*:**
+   Restoring the appliance rolls back the remote repositories hosted on Forgejo, not your local working trees. Verify the restored state in the Forgejo web UI, clone into a fresh directory, or resync an existing checkout with `git fetch origin` (and `git reset --hard origin/<branch>` if you want to discard newer local commits).
 
 ---
 
@@ -563,7 +605,7 @@ The solution is to flush the system completely:
 │                   ▼                                     ▼           │
 │ ┌───────────────────────────────────┐  ┌──────────────────────────┐ │
 │ │ Apple Keychain                    │  │ local backup files       │ │
-│ │ • TS OAuth client secret          │  │ • forgejo-backup.tar.gz  │ │
+│ │ • TS OAuth client secret          │  │ • forgejo-backup.tar     │ │
 │ │ • TS WireGuard & TLS credentials  │  │ • forgejo-db.sql         │ │
 │ │ • Forgejo admin password          │  └────────────┬─────────────┘ │
 │ │ • Forgejo SECRET_KEY              │               │               │
@@ -580,7 +622,7 @@ The solution is to flush the system completely:
 ```
 
 * **Zero external TCP exposure:** All user traffic enters over Tailscale HTTPS terminated by `tsbridge` with automatic Let's Encrypt TLS certificates, then travels strictly over local UNIX domain sockets inside the VM (`tsbridge` → Forgejo → PostgreSQL).
-* **Disposable VM, persistent host state:** The OrbStack VM is treated as immutable infrastructure. Long-lived secrets and Tailscale/TLS identity live in Apple Keychain; repositories and relational metadata are extracted to local host backups (`forgejo-backup.tar.gz` and `forgejo-db.sql`) on teardown and optionally replicated offsite with BorgBackup.
+* **Disposable VM, persistent host state:** The OrbStack VM is treated as immutable infrastructure. Long-lived secrets and Tailscale/TLS identity live in Apple Keychain; repositories and relational metadata are extracted to local host backups (`forgejo-backup.tar` and `forgejo-db.sql`) on teardown and optionally replicated offsite with BorgBackup.
 
 #### Why an OrbStack VM Instead of a Container?
 
@@ -594,13 +636,13 @@ This appliance separates local lifecycle persistence from offsite disaster recov
 * **Local Backups ([`teardown-appliance.sh`](./teardown-appliance.sh) and [`build-appliance.sh`](./build-appliance.sh)):**
   Because the OrbStack VM is treated as immutable infrastructure—destroyed and rebuilt from scratch rather than patched in place—we do not snapshot the entire VM disk. Instead, [`teardown-appliance.sh`](./teardown-appliance.sh) extracts the server's state into two complementary files on your macOS host, which [`build-appliance.sh`](./build-appliance.sh) restores into the fresh VM:
   - **User Accounts and Metadata (`forgejo-db.sql`):** The relational database stores user accounts, authentication sources, organization memberships, repository ownership and permissions, issues, pull requests, comments, reviews, webhooks and application tokens. Without this database, Forgejo has no user accounts, permissions or project management data.
-  - **Git Repositories (`forgejo-backup.tar.gz`):** The filesystem archive from `/var/lib/forgejo` stores the actual Git repositories (bare `.git` directories containing commits, branches and trees), along with user avatars, release attachments and Git LFS objects.
+  - **Git Repositories (`forgejo-backup.tar`):** The uncompressed, deterministically sorted filesystem archive (`tar --sort=name`) from `/var/lib/forgejo` stores the actual Git repositories (bare `.git` directories containing commits, branches and trees), along with user avatars, release attachments and Git LFS objects. Leaving the tarball uncompressed allows Borg to deduplicate unchanged blocks before applying compression (`auto,zstd`).
   - **Tailscale Identity, TLS Certs & Forgejo `SECRET_KEY`:** Encrypted and cached in Apple Keychain to preserve the node's WireGuard keys, Let's Encrypt certificates and Forgejo's database encryption key (`SECRET_KEY`, injected into `/etc/forgejo/app.ini`) across rebuilds.
 
-  Together, `forgejo-db.sql` (metadata like PRs and issues) and `forgejo-backup.tar.gz` (git repositories) form the complete state of the server. Because these are logical exports (SQL statements and a tar archive) rather than raw disk blocks, they can restore cleanly, even across OS updates and PostgreSQL version upgrades.
+  Together, `forgejo-db.sql` (metadata like PRs and issues) and `forgejo-backup.tar` (git repositories) form the complete state of the server. Because these are logical exports (SQL statements and a tar archive) rather than raw disk blocks, they can restore cleanly, even across OS updates and PostgreSQL version upgrades.
 
 * **Optional Remote Borg Backups ([`borg-backup.sh`](./borg-backup.sh) and [`borg-restore.sh`](./borg-restore.sh)):**
-  For automated, encrypted remote disaster recovery, we provide an **optional** [BorgBackup](https://borgbackup.readthedocs.io/) strategy targeting [rsync.net](https://www.rsync.net/). The [`borg-backup.sh`](./borg-backup.sh) and [`borg-restore.sh`](./borg-restore.sh) scripts take the local backup bundle produced by [`teardown-appliance.sh`](./teardown-appliance.sh), create client-side encrypted, block-deduplicated Borg snapshots in a remote repository (`borg create` + `borg prune`), and restore from them when needed (staging and verifying in a temporary directory before replacing host files).
+  For automated, encrypted remote disaster recovery, we provide an **optional** [BorgBackup](https://borgbackup.readthedocs.io/) strategy targeting [rsync.net](https://www.rsync.net/). When the VM is running, [`borg-backup.sh`](./borg-backup.sh) extracts a fresh local backup bundle (`forgejo-backup.tar` and `forgejo-db.sql`) automatically (falling back to existing host bundles if the VM is stopped), creates client-side encrypted, block-deduplicated, `zstd`-compressed Borg snapshots in a remote repository (`borg create` + `borg prune`), and [`borg-restore.sh`](./borg-restore.sh) restores from them when needed (staging and verifying in a temporary directory before replacing host files).
 
   Borg provides client-side encryption and block-level deduplication, which is efficient for daily database dumps and repository tarballs since Borg only uploads the bytes that changed.
 
@@ -620,25 +662,25 @@ This appliance separates local lifecycle persistence from offsite disaster recov
 | `store-forgejo-admin-password.sh` | Prompts for and securely stores the `forgejo-admin` administrator password into the macOS host's Apple Keychain. |
 | `test-appliance.sh` | Automates a multi-cycle lifecycle stress test to validate infrastructure resilience, network convergence and database persistence. |
 | `test-smtp.sh` | Sends a test notification email via Forgejo to verify the Google SMTP configuration. |
-| `utils.sh` | Shared `zsh` logging helpers, Borg prerequisites validator and a local-terminal check that prevents Keychain-dependent scripts from running over SSH. |
+| `utils.sh` | Shared `zsh` logging helpers, Borg prerequisites validator, live VM backup extraction helper and a local-terminal check that prevents Keychain-dependent scripts from running over SSH. |
 
 #### Backup & Restore (Optional)
 
 | File | Description |
 | :--- | :--- |
-| `borg-backup.sh` | Sends the current copies of `forgejo-backup.tar.gz` and `forgejo-db.sql` to the Borg repository and prunes old archives. |
-| `borg-restore.sh` | Extracts `forgejo-backup.tar.gz` and `forgejo-db.sql` from a specified Borg archive onto the macOS host. |
+| `borg-backup.sh` | Extracts a fresh `forgejo-backup.tar` and `forgejo-db.sql` from the running VM (or reuses existing host files when stopped / with `--skip-extract`), uploads a deduplicated `zstd`-compressed snapshot to the Borg repository and prunes old archives. |
+| `borg-restore.sh` | Extracts `forgejo-backup.tar` and `forgejo-db.sql` from a specified Borg archive onto the macOS host (host-side only; does not modify the running VM). |
 | `store-borg-passphrase.sh` | Prompts for and securely stores the Borg backup repo passphrase into the macOS host's Apple Keychain. |
-| `list-borg-backups.sh` | Lists available snapshot archives in the remote Borg backup repo. |
+| `list-borg-backups.sh` | Lists available snapshot archives with original, compressed and deduplicated sizes plus the repository total on disk (or per-file sizes and chunk counts when given an archive name). |
 | `test-borg-backup.sh` | Automates end-to-end verification of the Borg backup, listing and restoration pipeline using a checksum-verified test bundle. |
 
 #### Local Backup Files
 
-The following table describes the local backup files generated by `teardown-appliance.sh`.
+The following table describes the local backup files generated by `borg-backup.sh` and `teardown-appliance.sh`.
 
 | File | Description |
 | :--- | :--- |
-| `forgejo-backup.tar.gz` | Compressed tarball of `/var/lib/forgejo` containing the bare Git repositories, user avatars, release attachments and Git LFS objects. |
+| `forgejo-backup.tar` | Uncompressed, deterministically sorted tarball of `/var/lib/forgejo` containing the bare Git repositories, user avatars, release attachments and Git LFS objects (left uncompressed so Borg can deduplicate unchanged blocks before compressing). |
 | `forgejo-db.sql` | SQL dump containing user accounts, authentication sources, repository metadata, issues, pull requests, comments, webhooks and application tokens. |
 
 ### Tech Stack
@@ -700,9 +742,19 @@ The lifecycle scripts save and restore secrets between the VM and Apple Keychain
 
 Because `/usr/bin/security` writes to the local file-based Login Keychain (`~/Library/Keychains/login.keychain-db`), these items are backed up by Time Machine but are **not** synced to iCloud. Apple's iCloud Keychain (the Data Protection keychain behind the **Passwords** app) requires a code-signed app bundle with Keychain entitlements, so terminal scripts cannot write to it directly.
 
-For disaster recovery onto a replacement Mac, save a one-time iCloud-synced copy of your static secrets in the **Apple Passwords** app:
+For disaster recovery onto a replacement Mac, save a one-time iCloud-synced copy of your static secrets in the **Apple Passwords** app. Together, the appliance relies on the following static secrets:
 
-1. **Print the current values from your local Login Keychain** (run in a local macOS terminal):
+| Secret | Where it lives on this Mac | Apple Passwords entry |
+| :--- | :--- | :--- |
+| `forgejo-admin-password` | Login Keychain | Forgejo Appliance (Password) |
+| `forgejo-appliance-secret-key` | Login Keychain | Forgejo Appliance (Notes) |
+| Google OAuth Client ID & Client Secret | Google Cloud Console / `client_secret.json` / Forgejo DB | Forgejo Appliance (Notes) |
+| Google SMTP App Password | [`forgejo-appliance.yml`](./forgejo-appliance.yml) (`[mailer] PASSWD`) | Forgejo Appliance (Notes) |
+| `forgejo-appliance-borg-passphrase` *(optional)* | Login Keychain | Borg / rsync.net (Password) |
+| rsync.net account credentials *(optional)* | rsync.net account login / `~/.ssh` key | Borg / rsync.net (User Name / Notes) |
+| Borg paper key *(optional)* | Output of `borg key export --paper` | Borg / rsync.net (Notes) |
+
+1. **Print the three static secrets stored in your local Login Keychain** (run in a local macOS terminal):
    ```zsh
    security find-generic-password -s forgejo-admin-password -w
    security find-generic-password -s forgejo-appliance-secret-key -w
@@ -714,7 +766,7 @@ For disaster recovery onto a replacement Mac, save a one-time iCloud-synced copy
    * **Website:** `https://YOUR_TAILSCALE_MACHINE_NAME.YOUR_TAILNET_DOMAIN`
    * **User Name:** `forgejo-admin`
    * **Password:** paste the `forgejo-admin-password` value.
-   * **Notes:** paste your `forgejo-appliance-secret-key`, Google OAuth Client ID & Client Secret, and Google App Password.
+   * **Notes:** paste your `forgejo-appliance-secret-key`, Google OAuth Client ID & Client Secret, and Google SMTP App Password.
    * Click **Save**.
 
 3. **Create a Borg / rsync.net entry in Apple Passwords *(optional, if using remote backups)*:**
@@ -722,7 +774,11 @@ For disaster recovery onto a replacement Mac, save a one-time iCloud-synced copy
    * **Website:** `YOUR_RSYNCNET_ACCOUNT.rsync.net`
    * **User Name:** `YOUR_RSYNCNET_ACCOUNT`
    * **Password:** paste the `forgejo-appliance-borg-passphrase` value.
-   * **Notes:** paste the output of `borg key export --remote-path=borg14 --paper ...` (both the key and passphrase are required to decrypt your Borg repo).
+   * **Notes:** paste your rsync.net account login/credentials (needed to authorize a new SSH key from a replacement Mac) and the output of:
+     ```zsh
+     borg key export --remote-path=borg14 --paper YOUR_RSYNCNET_ACCOUNT@YOUR_RSYNCNET_ACCOUNT.rsync.net:forgejo-appliance-backup
+     ```
+     *(Both the key and passphrase are required to decrypt your Borg repo if the remote `repokey` copy is ever lost.)*
    * Click **Save**.
 
 *(You do not need to back up `forgejo-appliance-ts-state-cache`, which is disposable, or `forgejo-appliance-ts-oauth-secret`, which can be regenerated anytime in the Tailscale Admin Console.)*

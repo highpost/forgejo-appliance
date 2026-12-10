@@ -1,2 +1,4 @@
+forgejo-backup.tar
+forgejo-backup.tar.bak
 forgejo-db.sql
-forgejo-backup.tar.gz
+forgejo-db.sql.bak

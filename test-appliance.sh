@@ -23,7 +23,7 @@ rebuild_appliance() {
 resolve_tailscale_ip() {
     log_info "--> waiting for Tailscale convergence..."
     TARGET_IP=""
-    
+
     local poll
     for poll in {1..10}; do
         # || true prevents grep from killing the script if it finds nothing
@@ -48,7 +48,7 @@ resolve_tailscale_ip() {
 verify_tunnel() {
     log_info "--> establishing WireGuard tunnel (Tailscale ping)..."
     local ping_success=0
-    
+
     local p
     for p in {1..10}; do
         if tailscale ping -c 1 --timeout=2s "$TS_NODE_NAME" > /dev/null 2>&1; then
@@ -71,7 +71,7 @@ verify_tunnel() {
 verify_https() {
     log_info "--> testing HTTPS certificate and proxy..."
     local curl_success=0
-    
+
     local c
     for c in {1..10}; do
         if curl -fsSL -I --resolve "$TARGET_HOST:443:$TARGET_IP" "https://$TARGET_HOST" > /dev/null 2>&1; then
@@ -94,7 +94,7 @@ verify_https() {
 verify_persistence() {
     local cycle_num="$1"
     log_info "--> testing data persistence..."
-    
+
     # use the internal Forgejo CLI to check if the database survived
     if orb exec -m "$FORGEJO_VM" sudo -u forgejo /home/forgejo/bin/forgejo admin user list -c /etc/forgejo/app.ini 2>/dev/null | grep -q "stresstest"; then
         log_info "✅ DATA: success ('stresstest' user survived the rebuild!)"

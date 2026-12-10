@@ -37,28 +37,7 @@ backup_forgejo_data() {
         return
     fi
 
-    # ensure the reverse proxy and Forgejo service are halted for database consistency
-    orb exec -m "$FORGEJO_VM" sudo systemctl stop tsbridge
-    orb exec -m "$FORGEJO_VM" sudo systemctl stop forgejo
-
-    # remove any leftover files from previous aborted runs
-    orb exec -m "$FORGEJO_VM" sudo rm -f /tmp/forgejo-backup.tar.gz /tmp/forgejo-db.sql
-
-    # manually bundle the application data and repositories
-    log_info "Extracting Forgejo repository archive and logical database dump..."
-    orb exec -m "$FORGEJO_VM" sudo tar -czf /tmp/forgejo-backup.tar.gz -C /var/lib/forgejo .
-
-    # extract the raw database layout natively using pg_dump IF the database exists
-    if orb exec -m "$FORGEJO_VM" sudo -u postgres psql -lqt | cut -d \| -f 1 | grep -w forgejo >/dev/null; then
-        orb exec -m "$FORGEJO_VM" sudo -u postgres pg_dump -d forgejo -F p -f /tmp/forgejo-db.sql
-    else
-        log_info "'forgejo' database does not exist yet. Creating an empty fallback file."
-        orb exec -m "$FORGEJO_VM" sudo touch /tmp/forgejo-db.sql
-    fi
-
-    # pull backup bundle files to the Mac host
-    orb exec -m "$FORGEJO_VM" sudo cat /tmp/forgejo-backup.tar.gz > "./forgejo-backup.tar.gz"
-    orb exec -m "$FORGEJO_VM" sudo cat /tmp/forgejo-db.sql > "./forgejo-db.sql"
+    extract_forgejo_backup --keep-stopped
 }
 
 # remove the Tailscale node via the TS API and clear the local Keychain cache

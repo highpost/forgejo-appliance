@@ -26,9 +26,9 @@ cleanup() {
 
     if [ -n "$STASH_DIR" ] && [ -d "$STASH_DIR" ]; then
         log_info "    restoring original host backup files..."
-        rm -f "./forgejo-backup.tar.gz" "./forgejo-db.sql" \
-              "./forgejo-backup.tar.gz.bak" "./forgejo-db.sql.bak"
-        for f in forgejo-backup.tar.gz forgejo-db.sql forgejo-backup.tar.gz.bak forgejo-db.sql.bak; do
+        rm -f "./forgejo-backup.tar" "./forgejo-db.sql" \
+              "./forgejo-backup.tar.bak" "./forgejo-db.sql.bak"
+        for f in forgejo-backup.tar forgejo-db.sql forgejo-backup.tar.bak forgejo-db.sql.bak; do
             if [ -f "$STASH_DIR/$f" ]; then
                 mv "$STASH_DIR/$f" "./$f"
             fi
@@ -60,18 +60,18 @@ main() {
     STASH_DIR="$(mktemp -d)"
 
     # stash any pre-existing host backup files so the test is non-destructive
-    for f in forgejo-backup.tar.gz forgejo-db.sql forgejo-backup.tar.gz.bak forgejo-db.sql.bak; do
+    for f in forgejo-backup.tar forgejo-db.sql forgejo-backup.tar.bak forgejo-db.sql.bak; do
         if [ -f "./$f" ]; then
             mv "./$f" "$STASH_DIR/$f"
         fi
     done
 
     # step 1: generate synthetic backup bundle and record checksums
-    log_info "Step 1/5: Generating test backup bundle (forgejo-backup.tar.gz and forgejo-db.sql)..."
+    log_info "Step 1/5: Generating test backup bundle (forgejo-backup.tar and forgejo-db.sql)..."
     local payload_dir="$STASH_DIR/payload"
     mkdir -p "$payload_dir/repositories/test.git"
     echo "ref: refs/heads/main ($timestamp)" > "$payload_dir/repositories/test.git/HEAD"
-    tar -czf "./forgejo-backup.tar.gz" -C "$payload_dir" .
+    tar -cf "./forgejo-backup.tar" -C "$payload_dir" .
     rm -rf "$payload_dir"
 
     cat <<EOF > "./forgejo-db.sql"
@@ -82,16 +82,16 @@ EOF
 
     local expected_tar_hash
     local expected_sql_hash
-    expected_tar_hash=$(shasum -a 256 "./forgejo-backup.tar.gz" | awk '{print $1}')
+    expected_tar_hash=$(shasum -a 256 "./forgejo-backup.tar" | awk '{print $1}')
     expected_sql_hash=$(shasum -a 256 "./forgejo-db.sql" | awk '{print $1}')
-    log_info "    forgejo-backup.tar.gz SHA-256: $expected_tar_hash"
-    log_info "    forgejo-db.sql        SHA-256: $expected_sql_hash"
+    log_info "    forgejo-backup.tar SHA-256: $expected_tar_hash"
+    log_info "    forgejo-db.sql     SHA-256: $expected_sql_hash"
     log_info "✅ SEED: Test backup bundle generated on host."
 
     # step 2: push snapshot to Borg repository
     echo ""
     log_info "Step 2/5: Creating snapshot '::$TEST_ARCHIVE' in Borg repo..."
-    ./borg-backup.sh "$TEST_ARCHIVE"
+    ./borg-backup.sh --skip-extract "$TEST_ARCHIVE"
 
     log_info "    verifying snapshot via list-borg-backups.sh..."
     if ! ./list-borg-backups.sh | grep -w "$TEST_ARCHIVE" >/dev/null; then
@@ -103,12 +103,12 @@ EOF
     # step 3: modify local files to simulate state divergence
     echo ""
     log_info "Step 3/5: Modifying local host bundle files to simulate divergence..."
-    echo "modified-tar-content-$timestamp" > "./forgejo-backup.tar.gz"
+    echo "modified-tar-content-$timestamp" > "./forgejo-backup.tar"
     echo "-- modified SQL content ($timestamp)" > "./forgejo-db.sql"
 
     local modified_tar_hash
     local modified_sql_hash
-    modified_tar_hash=$(shasum -a 256 "./forgejo-backup.tar.gz" | awk '{print $1}')
+    modified_tar_hash=$(shasum -a 256 "./forgejo-backup.tar" | awk '{print $1}')
     modified_sql_hash=$(shasum -a 256 "./forgejo-db.sql" | awk '{print $1}')
 
     if [ "$modified_tar_hash" = "$expected_tar_hash" ] || [ "$modified_sql_hash" = "$expected_sql_hash" ]; then
@@ -128,11 +128,11 @@ EOF
 
     local restored_tar_hash
     local restored_sql_hash
-    restored_tar_hash=$(shasum -a 256 "./forgejo-backup.tar.gz" | awk '{print $1}')
+    restored_tar_hash=$(shasum -a 256 "./forgejo-backup.tar" | awk '{print $1}')
     restored_sql_hash=$(shasum -a 256 "./forgejo-db.sql" | awk '{print $1}')
 
     if [ "$restored_tar_hash" = "$expected_tar_hash" ]; then
-        log_info "✅ DATA INTEGRITY (Archive): forgejo-backup.tar.gz checksum matches original."
+        log_info "✅ DATA INTEGRITY (Archive): forgejo-backup.tar checksum matches original."
     else
         log_err "DATA INTEGRITY (Archive): Checksum mismatch! Expected $expected_tar_hash, got $restored_tar_hash."
         exit 1
@@ -145,7 +145,7 @@ EOF
         exit 1
     fi
 
-    if [ -f "./forgejo-backup.tar.gz.bak" ] && [ -f "./forgejo-db.sql.bak" ]; then
+    if [ -f "./forgejo-backup.tar.bak" ] && [ -f "./forgejo-db.sql.bak" ]; then
         log_info "✅ ROLLBACK SAFETY: Diverged host files preserved as .bak."
     else
         log_err "ROLLBACK SAFETY: Expected .bak files were not created during restore!"
